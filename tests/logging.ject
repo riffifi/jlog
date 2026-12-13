@@ -1,0 +1,68 @@
+import "../src/lib" as log
+import "io" as io
+
+let lines = []
+fn take_line(line)
+    lines.push(line)
+end
+let clock_calls = 0
+fn fixed_clock()
+    clock_calls += 1
+    return 17
+end
+let context = {service: "api", tenant: "demo", user: {token: "context-marker"}}
+let app = log.create("info", context, sink=take_line, clock=fixed_clock)
+let request = log.child(app, {tenant: "demo-tenant", request_id: "r1"})
+
+assert(not log.debug(request, "skipped"))
+assert(len(lines) == 0 and clock_calls == 0)
+assert(log.enabled(request, "info") and not log.enabled(request, "trace"))
+assert(log.info(request, "ready\nnext", {
+    tenant: "event-tenant",
+    payload: [{PASSWORD: "nested-marker", amount: 10}, {"cookie": "cookie-marker"}],
+    level: "custom-field",
+    empty: nil
+}))
+assert(len(lines) == 1 and clock_calls == 1)
+let line = lines[0]
+assert(not ("\n" in line), "message newline must be JSON escaped")
+assert(not ("context-marker" in line or "nested-marker" in line or "cookie-marker" in line))
+let event = io.parse_json(line)
+assert(event["timestamp"] == 17 and event["level"] == "info" and event["message"] == "ready\nnext")
+assert(event["fields"]["service"] == "api" and event["fields"]["request_id"] == "r1")
+assert(event["fields"]["tenant"] == "event-tenant" and event["fields"]["level"] == "custom-field")
+assert(event["fields"]["user"]["token"] == "[REDACTED]")
+assert(event["fields"]["payload"][0]["PASSWORD"] == "[REDACTED]" and event["fields"]["payload"][0]["amount"] == 10)
+assert(event["fields"]["payload"][1]["cookie"] == "[REDACTED]")
+assert(has_key(event["fields"], "empty") and event["fields"]["empty"] == nil)
+assert(context["user"]["token"] == "context-marker")
+assert(log.warn(app, "parent unchanged"))
+assert(io.parse_json(lines[1])["fields"]["tenant"] == "demo")
+
+let custom = log.create("trace", redact_keys=["PIN"], sink=take_line, clock=fixed_clock)
+log.trace(custom, "custom values", {pin: 1234})
+assert(io.parse_json(lines[2])["fields"]["pin"] == "[REDACTED]")
+let disabled = log.create("off", sink=take_line, clock=fixed_clock)
+assert(not log.fatal(disabled, "not emitted"))
+assert(len(lines) == 3 and clock_calls == 3)
+
+fn expect_failure(work, marker)
+    let saw = false
+    try
+        work()
+    catch err
+        assert(marker in to_string(err))
+        saw = true
+    end
+    assert(saw, "expected logging input validation error")
+end
+
+expect_failure(fn() -> log.create("verbose"), "unknown log level")
+expect_failure(fn() -> log.create(sink=3), "sink must be callable")
+expect_failure(fn() -> log.error(app, "bad field", {bad:inf}), "finite numbers")
+expect_failure(fn() -> log.info(app, "bad field", {bad:fn() -> 4}), "only JSON values")
+
+let cycle = {}
+cycle["cycle"] = cycle
+expect_failure(fn() -> log.create(fields=cycle), "nesting depth")
+assert(len(lines) == 3, "invalid field errors must not emit partial records")
