@@ -1,0 +1,6 @@
+import "../src/lib" as log
+
+let app = log.create(min_level="debug", fields={service: "example"})
+let request = log.child(app, {request_id: "demo-001", route: "/example"})
+log.info(request, "request started", {headers: {Authorization: "fake-demo-token"}})
+log.debug(request, "request finished", {status: 200, duration_ms: 12})
