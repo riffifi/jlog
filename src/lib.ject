@@ -1,0 +1,166 @@
+import "io" as io
+import "system" as system
+
+export const VERSION = "0.1.0"
+
+const LEVELS = {trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60, off: 70}
+const MAX_FIELD_DEPTH = 32
+
+fn severity(level, can_be_off)
+    if type_of(level) != "string" or not has_key(LEVELS, level) or (not can_be_off and level == "off")
+        throw "jlog: unknown log level"
+    end
+    return LEVELS[level]
+end
+
+fn assert_callable(value, name)
+    let kind = type_of(value)
+    if not (kind in ["lambda", "function", "builtin_function"])
+        throw "jlog: " + name + " must be callable"
+    end
+end
+
+fn stdout_sink(line)
+    print line
+end
+
+fn epoch_sec()
+    return system.timestamp()
+end
+
+fn clean_field(value, names, depth)
+    if depth > MAX_FIELD_DEPTH
+        throw "jlog: fields exceed the maximum nesting depth or contain a cycle"
+    end
+    if value == nil
+        return nil
+    end
+    let kind = type_of(value)
+    if kind == "dictionary"
+        let out = {}
+        for key in keys(value)
+            if has_key(names, key.lower())
+                out[key] = "[REDACTED]"
+            else
+                out[key] = clean_field(value[key], names, depth + 1)
+            end
+        end
+        return out
+    elseif kind == "array"
+        let out = []
+        for element in value
+            out.push(clean_field(element, names, depth + 1))
+        end
+        return out
+    elseif kind == "float"
+        if not (value > -inf and value < inf)
+            throw "jlog: fields must use finite numbers"
+        end
+        return value
+    elseif kind in ["integer", "string", "boolean"]
+        return value
+    end
+    throw "jlog: fields must contain only JSON values"
+end
+
+fn join_fields(context, fields, redact_names)
+    if type_of(fields) != "dictionary"
+        throw "jlog: fields must be an object"
+    end
+    let result = {}
+    for key in keys(context)
+        result[key] = context[key]
+    end
+    let extra = clean_field(fields, redact_names, 0)
+    for key in keys(extra)
+        result[key] = extra[key]
+    end
+    return result
+end
+
+fn make_logger(threshold, context, names, sink, clock)
+    return {level: threshold, fields: context, redact_names: names, sink: sink, clock: clock}
+end
+
+# The line passed to a sink contains exactly one JSON record, without a trailing newline.
+export fn create(min_level="info", fields={}, redact_keys=["password", "token", "secret", "authorization", "cookie", "api_key"], sink=nil, clock=nil)
+    let threshold = severity(min_level, true)
+    if type_of(redact_keys) != "array"
+        throw "jlog: redact_keys must be an array of names"
+    end
+    let names = {}
+    for name in redact_keys
+        if type_of(name) != "string" or name == ""
+            throw "jlog: redaction names must be non-empty strings"
+        end
+        names[name.lower()] = true
+    end
+    if sink == nil
+        sink = stdout_sink
+    end
+    if clock == nil
+        clock = epoch_sec
+    end
+    assert_callable(sink, "sink")
+    assert_callable(clock, "clock")
+    return make_logger(threshold, join_fields({}, fields, names), names, sink, clock)
+end
+
+export fn child(logger, fields)
+    let context = join_fields(logger.fields, fields, logger.redact_names)
+    return make_logger(logger.level, context, logger.redact_names, logger.sink, logger.clock)
+end
+
+export fn enabled(logger, level)
+    return severity(level, false) >= logger.level
+end
+
+export fn write(logger, level, message, fields={})
+    if not enabled(logger, level)
+        return false
+    end
+    if type_of(message) != "string"
+        throw "jlog: message must be a string"
+    end
+    let merged = join_fields(logger.fields, fields, logger.redact_names)
+    let clock = logger.clock
+    let ts = clock()
+    if type_of(ts) != "integer" or ts < 0
+        throw "jlog: clock must return non-negative integer Unix seconds"
+    end
+    let line = io.to_json({timestamp: ts, level: level, message: message, fields: merged})
+    let sink = logger.sink
+    sink(line)
+    return true
+end
+
+export fn trace(logger, message, fields={})
+    return write(logger, "trace", message, fields)
+end
+
+export fn debug(logger, message, fields={})
+    return write(logger, "debug", message, fields)
+end
+
+export fn info(logger, message, fields={})
+    return write(logger, "info", message, fields)
+end
+
+export fn warn(logger, message, fields={})
+    return write(logger, "warn", message, fields)
+end
+
+export fn error(logger, message, fields={})
+    return write(logger, "error", message, fields)
+end
+
+export fn fatal(logger, message, fields={})
+    return write(logger, "fatal", message, fields)
+end
+
+export fn file_sink(path)
+    if type_of(path) != "string" or path == ""
+        throw "jlog: file sink needs a non-empty path"
+    end
+    return fn(line) -> io.append_file(path, line + "\n")
+end
