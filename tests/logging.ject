@@ -66,3 +66,28 @@ let cycle = {}
 cycle["cycle"] = cycle
 expect_failure(fn() -> log.create(fields=cycle), "nesting depth")
 assert(len(lines) == 3, "invalid field errors must not emit partial records")
+
+let factory_calls = 0
+fn build_fields()
+    factory_calls += 1
+    return {tenant: "lazy-tenant", payload: [{API_KEY: "lazy-token-marker"}]}
+end
+
+assert(not log.write_lazy(request, "debug", "filtered", build_fields))
+assert(not log.write_lazy(disabled, "fatal", "filtered", build_fields))
+assert(factory_calls == 0 and clock_calls == 3 and len(lines) == 3)
+assert(log.write_lazy(request, "info", "lazy", build_fields))
+assert(factory_calls == 1 and clock_calls == 4 and len(lines) == 4)
+let lazy_event = io.parse_json(lines[3])
+assert(lazy_event["fields"]["request_id"] == "r1" and lazy_event["fields"]["tenant"] == "lazy-tenant")
+assert(lazy_event["fields"]["payload"][0]["API_KEY"] == "[REDACTED]")
+assert(not ("lazy-token-marker" in lines[3]))
+expect_failure(fn() -> log.write_lazy(request, "info", "bad callback", 4), "field factory must be callable")
+expect_failure(fn() -> log.write_lazy(request, "info", "bad result", fn() -> []), "fields must be an object")
+expect_failure(fn() -> log.write_lazy(request, "unknown", "bad level", build_fields), "unknown log level")
+expect_failure(fn() -> log.write_lazy(request, "info", 42, build_fields), "message must be a string")
+fn failing_factory()
+    throw "factory error"
+end
+expect_failure(fn() -> log.write_lazy(request, "info", "factory throws", failing_factory), "factory error")
+assert(factory_calls == 1 and clock_calls == 4 and len(lines) == 4)
