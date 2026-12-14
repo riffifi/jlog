@@ -1,7 +1,7 @@
 import "io" as io
 import "system" as system
 
-export const VERSION = "0.1.0"
+export const VERSION = "0.2.0"
 
 const LEVELS = {trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60, off: 70}
 const MAX_FIELD_DEPTH = 32
@@ -115,13 +115,13 @@ export fn enabled(logger, level)
     return severity(level, false) >= logger.level
 end
 
-export fn write(logger, level, message, fields={})
-    if not enabled(logger, level)
-        return false
-    end
+fn assert_message(message)
     if type_of(message) != "string"
         throw "jlog: message must be a string"
     end
+end
+
+fn emit(logger, level, message, fields)
     let merged = join_fields(logger.fields, fields, logger.redact_names)
     let clock = logger.clock
     let ts = clock()
@@ -132,6 +132,24 @@ export fn write(logger, level, message, fields={})
     let sink = logger.sink
     sink(line)
     return true
+end
+
+export fn write(logger, level, message, fields={})
+    if not enabled(logger, level)
+        return false
+    end
+    assert_message(message)
+    return emit(logger, level, message, fields)
+end
+
+# The factory is evaluated once per emitted attempt, and never for a filtered level.
+export fn write_lazy(logger, level, message, make_fields)
+    if not enabled(logger, level)
+        return false
+    end
+    assert_message(message)
+    assert_callable(make_fields, "field factory")
+    return emit(logger, level, message, make_fields())
 end
 
 export fn trace(logger, message, fields={})
